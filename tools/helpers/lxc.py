@@ -10,6 +10,7 @@ import glob
 import shutil
 import time
 import platform
+import ipaddress
 import gbinder
 import tools.config
 import tools.helpers.run
@@ -707,3 +708,103 @@ def watch_prop(propname):
         return result.stdout.strip()
     except Exception as e:
         logging.error(f"Failed to watch the prop {propname}: {e}")
+
+def network_container_pid():
+    command = ["lxc-info", "-P", tools.config.defaults["lxc"],
+               "-n", "andromeda", "-sH", "-pH"]
+    result = subprocess.run(command, capture_output=True, text=True,
+                            timeout=5, check=True)
+    fields = result.stdout.split()
+    if len(fields) == 2 and "RUNNING" in fields:
+        return next((field for field in fields if field.isdecimal() and
+                     int(field) > 0), None)
+    return None
+
+def get_network_state():
+    command = ["lxc-attach", "-P", tools.config.defaults["lxc"], "-n", "andromeda", "--clear-env"] + \
+              android_env_attach_options() + ["--", "/system/bin/ip", "-4", "-o", "addr",
+                                              "show", "dev", "eth0", "scope", "global"]
+    address = subprocess.run(command, capture_output=True, text=True, timeout=5)
+    if address.returncode != 0:
+        raise RuntimeError(address.stderr.strip() or "Failed to read eth0 address")
+
+    interfaces = []
+    for line in address.stdout.splitlines():
+        fields = line.split()
+        if "inet" in fields:
+            interfaces.append(ipaddress.IPv4Interface(fields[fields.index("inet") + 1]))
+
+    if not interfaces:
+        return None
+
+    command = ["lxc-attach", "-P", tools.config.defaults["lxc"], "-n", "andromeda", "--clear-env"] + \
+              android_env_attach_options() + ["--", "/system/bin/ip", "-4", "route",
+                                              "show", "table", "eth0"]
+    routes = subprocess.run(command, capture_output=True, text=True, timeout=5)
+    if routes.returncode != 0:
+        if ("FIB table does not exist" not in routes.stderr and
+                "table id value is invalid" not in routes.stderr):
+            raise RuntimeError(routes.stderr.strip() or "Failed to read eth0 routes")
+
+    lines = [line.split() for line in routes.stdout.splitlines() if line.strip()]
+    default = any(line[0] == "default" and "dev" in line and
+                  line[line.index("dev") + 1] == "eth0" for line in lines)
+    interface = interfaces[0]
+    connected = any(line[0] == str(interface.network) and "dev" in line and
+                    line[line.index("dev") + 1] == "eth0" and
+                    "scope" in line and line[line.index("scope") + 1] == "link"
+                    for line in lines)
+    return interface, connected, default
+
+def repair_network_routes(state, is_active):
+    interface, connected, default = state
+    result = subprocess.run(["ip", "-4", "-o", "addr", "show", "dev",
+                             "andromeda0", "scope", "global"],
+                            capture_output=True, text=True, timeout=5, check=True)
+    gateway = None
+    for line in result.stdout.splitlines():
+        fields = line.split()
+        if "inet" in fields:
+            bridge = ipaddress.IPv4Interface(fields[fields.index("inet") + 1])
+            if bridge.network == interface.network and bridge.ip != interface.ip:
+                gateway = bridge.ip
+                break
+    if gateway is None:
+        raise RuntimeError("No matching IPv4 gateway on andromeda0")
+
+    commands = []
+    if not connected:
+        commands.append([str(interface.network), "dev", "eth0", "scope", "link",
+                         "src", str(interface.ip), "table", "eth0"])
+    if not default:
+        commands.append(["default", "via", str(gateway), "dev", "eth0", "onlink",
+                         "table", "eth0"])
+
+    for route in commands:
+        if not is_active():
+            return False
+        command = ["lxc-attach", "-P", tools.config.defaults["lxc"], "-n", "andromeda", "--clear-env"] + \
+                  android_env_attach_options() + ["--", "/system/bin/ip", "-4", "route",
+                                                  "replace", *route]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=5)
+        if result.returncode != 0:
+            raise RuntimeError(result.stderr.strip() or "Failed to restore eth0 route")
+    return True
+
+def restart_networkstack(is_active):
+    command = ["lxc-attach", "-P", tools.config.defaults["lxc"], "-n", "andromeda", "--clear-env"] + \
+              android_env_attach_options() + ["--", "/system/bin/pidof",
+                                              "com.android.networkstack.process"]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=5)
+    pids = result.stdout.split()
+    if result.returncode != 0 or not pids or not all(pid.isdecimal() and int(pid) > 1 for pid in pids):
+        raise RuntimeError("Failed to find NetworkStack process")
+    if not is_active():
+        return False
+
+    command = ["lxc-attach", "-P", tools.config.defaults["lxc"], "-n", "andromeda", "--clear-env"] + \
+              android_env_attach_options() + ["--", "/system/bin/kill", "-9", *pids]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=5)
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr.strip() or "Failed to restart NetworkStack")
+    return True

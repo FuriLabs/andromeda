@@ -39,11 +39,81 @@ class StateChangeInterface(dbus.service.Object):
         self.gnss_monitor_thread = None
         self.stop_monitoring = False
         self.current_watch_process = None
+        self.network_recovery_thread = None
+        self.network_recovery_stop = threading.Event()
+        self.networkstack_restart_pid = None
 
     @dbus.service.signal(dbus_interface='io.furios.Andromeda.StateChange', signature='i')
     def userUnlocked(self, uid):
         logging.info("Signal: userUnlocked emitted")
-        pass
+        if not running:
+            return
+        if self.network_recovery_thread and self.network_recovery_thread.is_alive():
+            return
+        self.network_recovery_stop = threading.Event()
+        self.network_recovery_thread = threading.Thread(
+            target=self.recover_network, args=(self.network_recovery_stop,), daemon=True)
+        self.network_recovery_thread.start()
+
+    def recover_network(self, stop_event):
+        try:
+            pid = helpers.lxc.network_container_pid()
+            if pid is None:
+                return
+
+            def is_active():
+                return (running and not stop_event.is_set() and
+                        self.is_rootfs_mounted() and
+                        helpers.lxc.network_container_pid() == pid)
+
+            def wait_for_network(timeout):
+                deadline = time.monotonic() + timeout
+                while is_active():
+                    state = helpers.lxc.get_network_state()
+                    if state is not None and state[1] and state[2]:
+                        return state
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return state
+                    if stop_event.wait(min(2, remaining)):
+                        break
+                return None
+
+            state = wait_for_network(10)
+            if not is_active():
+                return
+            if state is None:
+                if self.networkstack_restart_pid == pid:
+                    logging.warning("eth0 has no IPv4 address after NetworkStack restart")
+                    return
+                self.networkstack_restart_pid = pid
+                logging.debug("eth0 has no IPv4 address, restarting NetworkStack")
+                if not helpers.lxc.restart_networkstack(is_active):
+                    return
+                state = wait_for_network(60)
+                if not is_active():
+                    return
+                if state is None:
+                    logging.warning("eth0 has no IPv4 address after NetworkStack restart")
+                    return
+                if state[1] and state[2]:
+                    logging.info("network recovered after NetworkStack restart")
+                    return
+            elif state[1] and state[2]:
+                return
+
+            logging.debug("eth0 routes missing, restoring routes")
+            if not helpers.lxc.repair_network_routes(state, is_active):
+                return
+            if stop_event.wait(2) or not is_active():
+                return
+            state = helpers.lxc.get_network_state()
+            if state is not None and state[1] and state[2]:
+                logging.info("eth0 routes restored")
+            else:
+                logging.error("eth0 routes still incomplete")
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as e:
+            logging.warning(f"network recovery failed: {e}")
 
     @dbus.service.signal(dbus_interface='io.furios.Andromeda.StateChange', signature='isi')
     def packageStateChanged(self, action, name, uid):
@@ -242,6 +312,9 @@ class StateChangeInterface(dbus.service.Object):
 
     def stop_watchers(self):
         self.stop_monitoring = True
+        self.network_recovery_stop.set()
+        if self.network_recovery_thread and self.network_recovery_thread.is_alive():
+            self.network_recovery_thread.join(timeout=2)
 
         if self.package_monitor_thread and self.package_monitor_thread.is_alive():
             self.package_monitor_thread.join(timeout=2)
