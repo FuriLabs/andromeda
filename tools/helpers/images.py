@@ -104,7 +104,7 @@ def make_prop(args, cfg, full_props_path):
     height = cfg["height"]
     if height != "0":
         props.append("waydroid.display_height_override=" + height)
-        props.append("andromeda.display_width_override=" + width)
+        props.append("andromeda.display_height_override=" + height)
 
     final_props = open(full_props_path, "w")
     for prop in props:
