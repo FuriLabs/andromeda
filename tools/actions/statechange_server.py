@@ -41,7 +41,6 @@ class StateChangeInterface(dbus.service.Object):
         self.current_watch_process = None
         self.network_recovery_thread = None
         self.network_recovery_stop = threading.Event()
-        self.networkstack_restart_pid = None
 
     @dbus.service.signal(dbus_interface='io.furios.Andromeda.StateChange', signature='i')
     def userUnlocked(self, uid):
@@ -83,23 +82,14 @@ class StateChangeInterface(dbus.service.Object):
             if not is_active():
                 return
             if state is None:
-                if self.networkstack_restart_pid == pid:
-                    logging.warning("eth0 has no IPv4 address after NetworkStack restart")
-                    return
-                self.networkstack_restart_pid = pid
-                logging.debug("eth0 has no IPv4 address, restarting NetworkStack")
-                if not helpers.lxc.restart_networkstack(is_active):
-                    return
-                state = wait_for_network(60)
-                if not is_active():
-                    return
-                if state is None:
-                    logging.warning("eth0 has no IPv4 address after NetworkStack restart")
-                    return
-                if state[1] and state[2]:
-                    logging.info("network recovered after NetworkStack restart")
-                    return
-            elif state[1] and state[2]:
+                # Don't kill com.android.networkstack.process here: system_server
+                # treats losing the network stack as fatal (see
+                # ConnectivityModuleConnector.maybeCrashWithTerribleFailure), and a
+                # framework restart inside the container leaves Android half
+                # restarted (old netd survives, no default network).
+                logging.warning("eth0 has no IPv4 address")
+                return
+            if state[1] and state[2]:
                 return
 
             logging.debug("eth0 routes missing, restoring routes")
