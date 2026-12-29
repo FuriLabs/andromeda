@@ -714,7 +714,7 @@ def network_container_pid():
                "-n", "andromeda", "-sH", "-pH"]
     result = subprocess.run(command, capture_output=True, text=True,
                             timeout=5, check=True)
-    fields = result.stdout.split()
+    fields = result.stdout.replace("State:", "").replace("PID:", "").split()
     if len(fields) == 2 and "RUNNING" in fields:
         return next((field for field in fields if field.isdecimal() and
                      int(field) > 0), None)
