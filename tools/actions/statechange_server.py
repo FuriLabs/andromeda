@@ -18,6 +18,7 @@ import time
 NETLINK_KOBJECT_UEVENT = 15
 BUFFER_SIZE = 4096
 ROOTFS_PATH = '/var/lib/andromeda/rootfs'
+COMPOSER_DISPLAY_INTERFACE = 'vendor.waydroid.display@1.0::IWaydroidDisplay/default'
 
 running = False
 mainloop = None
@@ -259,6 +260,39 @@ class StateChangeInterface(dbus.service.Object):
                 logging.error(f"Error monitoring gnss state: {e}")
                 time.sleep(5)
 
+    def wait_for_composer_interface(self, timeout=30):
+        """Poll lshal until the composer's display interface is registered.
+
+        Returns "up" when it shows up, "missing" when lshal answered but the
+        interface never appeared within the timeout, "no answer" when lshal
+        never answered, and "cancelled" when monitoring stopped.
+        """
+        # Run lshal directly: the old check passed "| grep" to lxc-attach as
+        # plain arguments, so the output was always empty and a healthy
+        # composer got killed on every start. lshal exits non-zero even when
+        # it lists the interfaces, so only look at the output.
+        command = ["lxc-attach", "-P", tools.config.defaults["lxc"], "-n", "andromeda", "--clear-env", "--",
+                   "/system/bin/lshal", "-i"]
+        deadline = time.monotonic() + timeout
+        answered = False
+        while True:
+            if self.stop_monitoring or not running:
+                return "cancelled"
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return "missing" if answered else "no answer"
+            try:
+                out = subprocess.run(command, capture_output=True, text=True,
+                                     timeout=min(10, remaining)).stdout
+            except subprocess.TimeoutExpired:
+                out = ""
+            lines = [line.strip() for line in out.splitlines()]
+            if COMPOSER_DISPLAY_INTERFACE in lines:
+                return "up"
+            if lines:
+                answered = True
+            time.sleep(min(2, max(0, deadline - time.monotonic())))
+
     def monitor_composer(self):
         initial_state = helpers.lxc.getprop("init.svc.vendor.hwcomposer-2-1")
         while not self.stop_monitoring and running:
@@ -273,26 +307,28 @@ class StateChangeInterface(dbus.service.Object):
                     continue
 
                 if new_state and new_state != initial_state and new_state == "running":
+                    started_pid = helpers.lxc.getprop("init.svc_debug_pid.vendor.hwcomposer-2-1")
                     time.sleep(5)
-                    command = ["lxc-attach", "-P", tools.config.defaults["lxc"], "-n", "andromeda", "--clear-env", "--", "lshal", "-i", "2>/dev/null", "|", "grep", "vendor.waydroid.display@1.0::IWaydroidDisplay/default"]
-                    result = ''
-
-                    current_process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-                    if current_process and current_process.stdout:
-                        result = current_process.stdout.readline().strip()
-                    else:
-                        logging.error(f"Failed to get andromeda display: Process or stdout is None")
-
-                    if result and result == 'vendor.waydroid.display@1.0::IWaydroidDisplay/default':
+                    status = self.wait_for_composer_interface()
+                    if status == "up":
                         logging.info("vendor.hwcomposer-2-1 is up with all interfaces")
                         break
-                    else:
-                        pid = helpers.lxc.getprop("init.svc_debug_pid.vendor.hwcomposer-2-1")
-                        if pid:
-                            logging.info(f"vendor.hwcomposer-2-1 is stuck. killing pid {pid}")
-                            command = ["lxc-attach", "-P", tools.config.defaults["lxc"], "-n", "andromeda", "--clear-env", "--", "kill", "-9", f"{pid}"]
-                            subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+                    if status != "missing":
+                        # Cancelled, or lshal never answered: don't guess.
+                        logging.info(f"vendor.hwcomposer-2-1 check {status}, not killing it")
                         break
+
+                    pid = helpers.lxc.getprop("init.svc_debug_pid.vendor.hwcomposer-2-1")
+                    if not pid or pid != started_pid:
+                        # It crashed and init is already restarting it.
+                        logging.info("vendor.hwcomposer-2-1 restarted by itself, not killing it")
+                        break
+                    if self.stop_monitoring or not running or not self.is_rootfs_mounted():
+                        break
+                    logging.info(f"vendor.hwcomposer-2-1 is stuck. killing pid {pid}")
+                    command = ["lxc-attach", "-P", tools.config.defaults["lxc"], "-n", "andromeda", "--clear-env", "--", "kill", "-9", f"{pid}"]
+                    subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+                    break
             except KeyboardInterrupt:
                 break
             except Exception as e:
