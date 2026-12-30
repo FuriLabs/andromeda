@@ -790,21 +790,3 @@ def repair_network_routes(state, is_active):
         if result.returncode != 0:
             raise RuntimeError(result.stderr.strip() or "Failed to restore eth0 route")
     return True
-
-def restart_networkstack(is_active):
-    command = ["lxc-attach", "-P", tools.config.defaults["lxc"], "-n", "andromeda", "--clear-env"] + \
-              android_env_attach_options() + ["--", "/system/bin/pidof",
-                                              "com.android.networkstack.process"]
-    result = subprocess.run(command, capture_output=True, text=True, timeout=5)
-    pids = result.stdout.split()
-    if result.returncode != 0 or not pids or not all(pid.isdecimal() and int(pid) > 1 for pid in pids):
-        raise RuntimeError("Failed to find NetworkStack process")
-    if not is_active():
-        return False
-
-    command = ["lxc-attach", "-P", tools.config.defaults["lxc"], "-n", "andromeda", "--clear-env"] + \
-              android_env_attach_options() + ["--", "/system/bin/kill", "-9", *pids]
-    result = subprocess.run(command, capture_output=True, text=True, timeout=5)
-    if result.returncode != 0:
-        raise RuntimeError(result.stderr.strip() or "Failed to restart NetworkStack")
-    return True
