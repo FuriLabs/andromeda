@@ -534,6 +534,28 @@ def toggle_screen(args):
     args.context = None
     shell(args)
 
+def keyevent(args, keycode):
+    state = status(args)
+    if state == "FROZEN":
+        unfreeze(args)
+    elif state != "RUNNING":
+        logging.error("Andromeda container is {}".format(state))
+        return
+
+    command = ["lxc-attach", "-P", tools.config.defaults["lxc"],
+               "-n", "andromeda", "--clear-env"]
+    command.extend(android_env_attach_options())
+    command.extend(["--", "input", "keyevent", str(keycode)])
+
+    try:
+        subprocess.run(command, check=False)
+    except Exception as e:
+        logging.error("Failed to send Android keyevent {}: {}".format(keycode, e))
+
+    if state == "FROZEN":
+        freeze(args)
+
+
 def sleep_status():
     command = ["lxc-attach", "-P", tools.config.defaults["lxc"], "-n", "andromeda", "--clear-env"] + \
               android_env_attach_options() + ["--", "dumpsys", "power"]

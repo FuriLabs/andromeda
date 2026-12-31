@@ -87,6 +87,10 @@ class DBusContainerManager(dbus.service.Object):
     def ToggleScreen(self):
         toggle_screen(self.args)
 
+    @dbus.service.method("io.furios.Andromeda.ContainerManager", in_signature='', out_signature='')
+    def Back(self):
+        send_keyevent(self.args, 4)
+
     @dbus.service.method("io.furios.Andromeda.ContainerManager", in_signature='', out_signature='b')
     def isAsleep(self):
         return is_asleep(self.args)
@@ -482,6 +486,12 @@ def toggle_screen(args):
     status = helpers.lxc.status(args)
     if status == "RUNNING":
         helpers.lxc.toggle_screen(args)
+
+def send_keyevent(args, keycode):
+    status = helpers.lxc.status(args)
+    if status in ("RUNNING", "FROZEN"):
+        helpers.lxc.keyevent(args, keycode)
+
 
 def is_asleep(args):
     status = helpers.lxc.status(args)

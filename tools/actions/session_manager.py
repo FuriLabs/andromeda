@@ -52,6 +52,10 @@ class DBusSessionManager(dbus.service.Object):
         version = '-'.join(version_parts[:2])
         return version
 
+    @dbus.service.method("io.furios.Andromeda.SessionManager", in_signature='', out_signature='')
+    def Back(self):
+        tools.helpers.ipc.DBusContainerService().Back()
+
     @dbus.service.method("io.furios.Andromeda.SessionManager", in_signature='s', out_signature='')
     def RemoveApp(self, packageName):
         tools.helpers.ipc.DBusContainerService().RemoveApp(packageName)
