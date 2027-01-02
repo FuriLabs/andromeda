@@ -74,9 +74,16 @@ class LocationTracker(multiprocessing.Process):
             dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
 
             self.mainloop = GLib.MainLoop()
-            self.client = Geoclue.Simple.new_sync(
+            # A time threshold of 1 s makes geoclue update the current
+            # Location object in place for updates that carry the same
+            # timestamp as the last signalled one (compass heading changes,
+            # duplicates), instead of signalling a new one. Fixes from the
+            # GNSS HAL carry new timestamps, 1 s apart, so they get through.
+            self.client = Geoclue.Simple.new_with_thresholds_sync(
                 'android-location',
                 Geoclue.AccuracyLevel.EXACT,
+                1,
+                0,
                 None
             )
 
